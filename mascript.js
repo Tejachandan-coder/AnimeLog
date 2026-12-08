@@ -1,16 +1,34 @@
 
-"use strict";
-
 /* =========================================
-   ANIMELOG 3.0
-   AniList API + Personal Comments
-========================================= */
+   ANIMELOG — ANIME MANAGEMENT SYSTEM
+   API: AniList GraphQL
+   Storage: Browser localStorage
+   ========================================= */
 
 const API_URL = "https://graphql.anilist.co";
+
 const STORAGE_KEY = "anime-log-list";
 const CACHE_DURATION = 5 * 60 * 1000;
 const REQUEST_TIMEOUT = 12000;
 const MAX_RESULTS = 8;
+
+const STATUSES = {
+    watching: "Watching",
+    completed: "Completed",
+    plan: "Plan to Watch",
+    onhold: "On Hold",
+    dropped: "Dropped"
+};
+
+let animeCollection = loadCollection();
+let currentFilter = "all";
+let searchCache = new Map();
+let searchRequestId = 0;
+
+
+// =========================================
+// DOM ELEMENTS
+// =========================================
 
 const animeForm = document.getElementById("animeForm");
 const animeInput = document.getElementById("animeInput");
@@ -18,544 +36,1163 @@ const searchButton = document.getElementById("searchButton");
 const searchResults = document.getElementById("searchResults");
 const message = document.getElementById("message");
 
-const animeListElement = document.getElementById("animeList");
-const totalCount = document.getElementById("totalCount");
-const trackingCount = document.getElementById("trackingCount");
-const collectionLabel = document.getElementById("collectionLabel");
+const animeList = document.getElementById("animeList");
 const emptyState = document.getElementById("emptyState");
 
-let myAnime = loadAnime();
-let activeSearchController = null;
-let latestSearchId = 0;
+const totalCount = document.getElementById("totalCount");
+const trackingCount = document.getElementById("trackingCount");
 
-const searchCache = new Map();
+const completedCount = document.getElementById("completedCount");
+const watchingCount = document.getElementById("watchingCount");
+const planCount = document.getElementById("planCount");
 
-/* =========================================
-   1. LOCAL STORAGE
-========================================= */
+const collectionLabel = document.getElementById("collectionLabel");
 
-function loadAnime() {
+const allFilterCount = document.getElementById("allFilterCount");
+const watchingFilterCount = document.getElementById("watchingFilterCount");
+const completedFilterCount = document.getElementById("completedFilterCount");
+const planFilterCount = document.getElementById("planFilterCount");
+const onHoldFilterCount = document.getElementById("onHoldFilterCount");
+const droppedFilterCount = document.getElementById("droppedFilterCount");
+
+const statusFilters = document.getElementById("statusFilters");
+const sortSelect = document.getElementById("sortSelect");
+
+
+// =========================================
+// STORAGE AND DATA MIGRATION
+// =========================================
+
+function loadCollection() {
     try {
-        const saved = localStorage.getItem(STORAGE_KEY);
+        const savedData = localStorage.getItem(STORAGE_KEY);
 
-        if (!saved) return [];
+        if (!savedData) {
+            return [];
+        }
 
-        const parsed = JSON.parse(saved);
+        const parsedData = JSON.parse(savedData);
 
-        if (!Array.isArray(parsed)) return [];
+        if (!Array.isArray(parsedData)) {
+            return [];
+        }
 
-        return parsed
-            .filter(item =>
-                typeof item === "string" ||
-                (item && typeof item === "object")
-            )
-            .map(item => {
-                if (typeof item === "string") {
-                    return {
-                        mal_id: `legacy-${item.toLowerCase()}`,
-                        title: item,
-                        image_url: "",
-                        score: null,
-                        episodes: null,
-                        comment: ""
-                    };
-                }
+        const migratedData = parsedData
+            .map(item => normalizeStoredAnime(item))
+            .filter(Boolean);
 
-                return {
-                    mal_id: String(item.mal_id ?? item.id ?? ""),
-                    title: String(item.title || "Unknown Anime"),
-                    image_url: item.image_url || "",
-                    score: item.score ?? null,
-                    episodes: item.episodes ?? null,
-                    comment: String(item.comment || "")
-                };
-            })
-            .filter(item => item.mal_id && item.title);
+        return migratedData;
 
     } catch (error) {
-        console.error("Storage loading error:", error);
+        console.error("Could not load AnimeLog data:", error);
         return [];
     }
 }
 
-function saveAnime() {
+
+function normalizeStoredAnime(item) {
+
+    // Support older collections containing only anime titles.
+    if (typeof item === "string") {
+        const title = item.trim();
+
+        if (!title) return null;
+
+        return {
+            mal_id: `legacy-${title.toLowerCase()}`,
+            title,
+            image_url: "",
+            score: null,
+            episodes: null,
+            format: "",
+            status: "completed",
+            progress: 0,
+            personalRating: null,
+            comment: ""
+        };
+    }
+
+    if (!item || typeof item !== "object" || !item.title) {
+        return null;
+    }
+
+    const validStatuses = Object.keys(STATUSES);
+
+    const status = validStatuses.includes(item.status)
+        ? item.status
+        : "completed";
+
+    const episodes = validNumber(item.episodes);
+    const progress = validNumber(item.progress);
+
+    return {
+        ...item,
+
+        mal_id: String(item.mal_id || `legacy-${item.title}`),
+
+        title: String(item.title),
+
+        image_url: typeof item.image_url === "string"
+            ? item.image_url
+            : "",
+
+        score: validNumber(item.score),
+
+        episodes,
+
+        format: item.format || "",
+
+        status,
+
+        progress: episodes !== null
+            ? Math.min(progress ?? 0, episodes)
+            : progress ?? 0,
+
+        personalRating: normalizeRating(item.personalRating),
+
+        comment: typeof item.comment === "string"
+            ? item.comment
+            : ""
+    };
+}
+
+
+function validNumber(value) {
+    if (
+        value === null ||
+        value === undefined ||
+        value === ""
+    ) {
+        return null;
+    }
+
+    const number = Number(value);
+
+    return Number.isFinite(number) && number >= 0
+        ? number
+        : null;
+}
+
+
+function normalizeRating(value) {
+    const rating = validNumber(value);
+
+    if (rating === null) return null;
+
+    return Math.min(10, Math.max(1, rating));
+}
+
+
+function saveCollection() {
     try {
         localStorage.setItem(
             STORAGE_KEY,
-            JSON.stringify(myAnime)
+            JSON.stringify(animeCollection)
         );
 
         return true;
 
     } catch (error) {
-        console.error("Storage saving error:", error);
-        showMessage("Unable to save changes.");
+        console.error("Could not save AnimeLog data:", error);
+
+        showMessage(
+            "Storage is full or unavailable. Your latest changes may not be saved.",
+            "error-message"
+        );
+
         return false;
     }
 }
 
-/* =========================================
-   2. ANILIST API
-========================================= */
 
-const ANIME_QUERY = `
-    query ($search: String, $perPage: Int) {
-        Page(perPage: $perPage) {
-            media(
-                search: $search,
-                type: ANIME,
-                sort: SEARCH_MATCH
-            ) {
-                id
-                title {
-                    english
-                    romaji
-                }
-                coverImage {
-                    large
-                }
-                averageScore
-                episodes
-                format
-            }
-        }
-    }
-`;
+// =========================================
+// GENERAL HELPERS
+// =========================================
+
+function escapeHTML(value) {
+    return String(value ?? "").replace(/[&<>"']/g, character => {
+        const entities = {
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#039;"
+        };
+
+        return entities[character];
+    });
+}
+
+
+function showMessage(text, className = "") {
+    message.textContent = text;
+    message.className = `message ${className}`;
+}
+
+
+function getAnimeId(anime) {
+    return String(anime.mal_id);
+}
+
+
+function findAnime(id) {
+    return animeCollection.find(
+        anime => getAnimeId(anime) === String(id)
+    );
+}
+
+
+function getStatusLabel(status) {
+    return STATUSES[status] || "Completed";
+}
+
+
+function formatScore(score) {
+    return score === null || score === undefined
+        ? "Not rated"
+        : `${Number(score).toFixed(1)}/10`;
+}
+
+
+function getImage(imageURL) {
+    return imageURL ||
+        "https://placehold.co/300x400/171725/c4b5fd?text=Anime";
+}
+
+
+// =========================================
+// ANILIST API
+// =========================================
 
 function normalizeAnime(anime) {
     return {
         mal_id: `anilist-${anime.id}`,
-        title: anime.title.english ||
-               anime.title.romaji ||
-               "Unknown Anime",
+
+        title:
+            anime.title.english ||
+            anime.title.romaji ||
+            anime.title.native ||
+            "Unknown Anime",
+
         image_url: anime.coverImage.large || "",
-        score: anime.averageScore
+
+        score: anime.averageScore !== null
             ? anime.averageScore / 10
             : null,
-        episodes: anime.episodes ?? null,
-        format: anime.format || ""
+
+        episodes: validNumber(anime.episodes),
+
+        format: anime.format || "",
+
+        status: "plan",
+
+        progress: 0,
+
+        personalRating: null,
+
+        comment: ""
     };
 }
 
+
 async function searchAnime(query) {
-    const cleanQuery = query.trim();
 
-    if (cleanQuery.length < 2) {
-        showMessage("Enter at least two characters.");
-        return;
-    }
-
-    const cacheKey = cleanQuery.toLowerCase();
-
+    const cacheKey = query.toLowerCase().trim();
     const cached = searchCache.get(cacheKey);
 
-    if (cached && Date.now() - cached.time < CACHE_DURATION) {
-        displaySearchResults(cached.results);
-        return;
-    }
-
-    if (activeSearchController) {
-        activeSearchController.abort();
+    if (
+        cached &&
+        Date.now() - cached.timestamp < CACHE_DURATION
+    ) {
+        return cached.results;
     }
 
     const controller = new AbortController();
-    activeSearchController = controller;
 
-    const searchId = ++latestSearchId;
-    let timedOut = false;
+    const timeout = setTimeout(
+        () => controller.abort(),
+        REQUEST_TIMEOUT
+    );
 
-    setSearchLoading(true);
-    searchResults.replaceChildren();
-    showMessage("Searching AniList...");
-
-    const timeoutId = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-    }, REQUEST_TIMEOUT);
+    const graphqlQuery = `
+        query ($search: String, $page: Int, $perPage: Int) {
+            Page(page: $page, perPage: $perPage) {
+                media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
+                    id
+                    title {
+                        english
+                        romaji
+                        native
+                    }
+                    coverImage {
+                        large
+                    }
+                    averageScore
+                    episodes
+                    format
+                }
+            }
+        }
+    `;
 
     try {
+
         const response = await fetch(API_URL, {
             method: "POST",
+
             headers: {
                 "Content-Type": "application/json",
                 "Accept": "application/json"
             },
+
             body: JSON.stringify({
-                query: ANIME_QUERY,
+                query: graphqlQuery,
+
                 variables: {
-                    search: cleanQuery,
+                    search: query,
+                    page: 1,
                     perPage: MAX_RESULTS
                 }
             }),
+
             signal: controller.signal
         });
 
         if (!response.ok) {
-            throw new Error(`API error: ${response.status}`);
+            throw new Error(
+                `AniList request failed: ${response.status}`
+            );
         }
 
-        const result = await response.json();
+        const data = await response.json();
 
-        if (result.errors?.length) {
-            throw new Error(result.errors[0].message);
+        if (data.errors) {
+            throw new Error(
+                data.errors[0]?.message || "AniList API error"
+            );
         }
 
-        const results = (result.data?.Page?.media || [])
-            .map(normalizeAnime);
-
-        if (searchId !== latestSearchId) return;
+        const results = (
+            data.data?.Page?.media || []
+        ).map(normalizeAnime);
 
         searchCache.set(cacheKey, {
-            results,
-            time: Date.now()
+            timestamp: Date.now(),
+            results
         });
 
-        displaySearchResults(results);
-
-    } catch (error) {
-        if (searchId !== latestSearchId) return;
-
-        if (error.name === "AbortError" && !timedOut) return;
-
-        console.error("Search error:", error);
-
-        showMessage(
-            timedOut
-                ? "Search timed out. Try again."
-                : "Search failed. Please try again."
-        );
+        return results;
 
     } finally {
-        clearTimeout(timeoutId);
-
-        if (searchId === latestSearchId) {
-            setSearchLoading(false);
-            activeSearchController = null;
-        }
+        clearTimeout(timeout);
     }
 }
 
-/* =========================================
-   3. SEARCH RESULTS
-========================================= */
 
-function createPoster(imageURL, title) {
-    const image = document.createElement("img");
+// =========================================
+// SEARCH FORM
+// =========================================
 
-    image.className = "anime-poster";
-    image.alt = `${title} poster`;
-    image.loading = "lazy";
-    image.decoding = "async";
+animeForm.addEventListener("submit", async event => {
 
-    if (imageURL) {
-        image.src = imageURL;
-    }
+    event.preventDefault();
 
-    image.addEventListener("error", () => {
-        image.style.visibility = "hidden";
-    }, { once: true });
+    const query = animeInput.value.trim();
 
-    return image;
-}
-
-function displaySearchResults(results) {
-    searchResults.replaceChildren();
-
-    if (!results.length) {
-        showMessage("No anime found.");
+    if (!query) {
+        showMessage("Please enter an anime name.", "error-message");
         return;
     }
 
-    showMessage(`${results.length} anime found.`);
+    const requestId = ++searchRequestId;
 
-    const fragment = document.createDocumentFragment();
+    searchResults.innerHTML = "";
 
-    results.forEach(anime => {
-        fragment.appendChild(createSearchCard(anime));
-    });
+    showMessage("Searching AniList...", "");
 
-    searchResults.appendChild(fragment);
+    searchButton.disabled = true;
+    searchButton.textContent = "Searching...";
+
+    try {
+
+        const results = await searchAnime(query);
+
+        // Ignore outdated responses.
+        if (requestId !== searchRequestId) return;
+
+        if (results.length === 0) {
+            showMessage("No anime found. Try another title.", "");
+            return;
+        }
+
+        renderSearchResults(results);
+
+        showMessage(
+            `${results.length} search results found.`,
+            "success-message"
+        );
+
+    } catch (error) {
+
+        if (requestId !== searchRequestId) return;
+
+        console.error("Anime search failed:", error);
+
+        if (error.name === "AbortError") {
+            showMessage(
+                "Search timed out. Please try again.",
+                "error-message"
+            );
+        } else {
+            showMessage(
+                "Unable to connect to AniList. Check your internet and try again.",
+                "error-message"
+            );
+        }
+
+    } finally {
+
+        if (requestId === searchRequestId) {
+            searchButton.disabled = false;
+            searchButton.textContent = "Search Anime";
+        }
+    }
+});
+
+
+// =========================================
+// RENDER SEARCH RESULTS
+// =========================================
+
+function renderSearchResults(results) {
+
+    searchResults.innerHTML = results.map(anime => {
+
+        const id = escapeHTML(anime.mal_id);
+
+        const alreadyAdded = animeCollection.some(
+            item => getAnimeId(item) === anime.mal_id
+        );
+
+        return `
+            <div class="search-card">
+
+                <img
+                    src="${escapeHTML(getImage(anime.image_url))}"
+                    alt="${escapeHTML(anime.title)} poster"
+                    loading="lazy"
+                    onerror="this.onerror=null;this.src='https://placehold.co/300x400/171725/c4b5fd?text=Anime'"
+                >
+
+                <div class="search-card-info">
+
+                    <h4>${escapeHTML(anime.title)}</h4>
+
+                    <p>
+                        ${escapeHTML(anime.format || "Anime")}
+                        ·
+                        ${anime.episodes ?? "?"} episodes
+                    </p>
+
+                    <p class="anime-score">
+                        ★ ${formatScore(anime.score)}
+                    </p>
+
+                </div>
+
+                <button
+                    class="add-anime-btn"
+                    data-action="add"
+                    data-id="${id}"
+                    ${alreadyAdded ? "disabled" : ""}
+                >
+                    ${alreadyAdded ? "Added" : "+ Add"}
+                </button>
+
+            </div>
+        `;
+
+    }).join("");
 }
 
-function createSearchCard(anime) {
-    const card = document.createElement("article");
-    card.className = "search-card";
 
-    const poster = createPoster(anime.image_url, anime.title);
+// =========================================
+// ADD ANIME
+// =========================================
 
-    const info = document.createElement("div");
-    info.className = "search-card-info";
+searchResults.addEventListener("click", event => {
 
-    const title = document.createElement("h3");
-    title.textContent = anime.title;
-
-    const details = document.createElement("p");
-    details.className = "anime-score";
-
-    details.textContent =
-        `⭐ ${anime.score ?? "Not rated"}` +
-        (anime.episodes ? ` • ${anime.episodes} episodes` : "");
-
-    const addButton = document.createElement("button");
-    addButton.className = "add-anime-btn";
-
-    const exists = myAnime.some(
-        item => item.mal_id === anime.mal_id
+    const button = event.target.closest(
+        '[data-action="add"]'
     );
 
-    addButton.textContent = exists ? "Added ✓" : "+ Add";
-    addButton.disabled = exists;
+    if (!button || button.disabled) return;
 
-    addButton.addEventListener("click", () => {
-        if (addAnime(anime)) {
-            addButton.textContent = "Added ✓";
-            addButton.disabled = true;
-        }
-    });
+    const animeId = button.dataset.id;
 
-    info.append(title, details, addButton);
-    card.append(poster, info);
+    const results = searchCache.values();
 
-    return card;
-}
+    let selectedAnime = null;
 
-/* =========================================
-   4. ADD AND REMOVE ANIME
-========================================= */
+    for (const cache of results) {
+
+        selectedAnime = cache.results.find(
+            anime => anime.mal_id === animeId
+        );
+
+        if (selectedAnime) break;
+    }
+
+    if (!selectedAnime) return;
+
+    addAnime(selectedAnime);
+});
+
 
 function addAnime(anime) {
-    if (myAnime.some(item => item.mal_id === anime.mal_id)) {
-        showMessage("Anime already exists.");
-        return false;
-    }
 
-    myAnime.push({
-        mal_id: anime.mal_id,
-        title: anime.title,
-        image_url: anime.image_url,
-        score: anime.score,
-        episodes: anime.episodes,
-        comment: ""
-    });
-
-    if (!saveAnime()) {
-        myAnime.pop();
-        return false;
-    }
-
-    renderCollection();
-    showMessage(`${anime.title} added!`);
-
-    return true;
-}
-
-function removeAnime(id) {
-    const index = myAnime.findIndex(
-        anime => anime.mal_id === id
+    const exists = animeCollection.some(
+        item => getAnimeId(item) === anime.mal_id
     );
 
-    if (index === -1) return;
+    if (exists) {
+        showMessage("This anime is already in your collection.", "");
+        return;
+    }
 
-    const removed = myAnime.splice(index, 1)[0];
+    const newAnime = {
+        ...anime,
 
-    if (!saveAnime()) {
-        myAnime.splice(index, 0, removed);
+        status: "plan",
+
+        progress: 0,
+
+        personalRating: null,
+
+        comment: ""
+    };
+
+    animeCollection.unshift(newAnime);
+
+    if (!saveCollection()) {
+        animeCollection.shift();
         return;
     }
 
     renderCollection();
-    showMessage(`${removed.title} removed.`);
+    updateStatistics();
+
+    renderSearchResults(
+        Array.from(searchCache.values())
+            .flatMap(cache => cache.results)
+    );
+
+    showMessage(
+        `${anime.title} added to your collection!`,
+        "success-message"
+    );
 }
 
-/* =========================================
-   5. COMMENT SYSTEM
-========================================= */
 
-function saveComment(id, newComment) {
-    const anime = myAnime.find(
-        item => item.mal_id === id
-    );
+// =========================================
+// REMOVE ANIME
+// =========================================
+
+function removeAnime(id) {
+
+    const anime = findAnime(id);
 
     if (!anime) return;
 
-    const oldComment = anime.comment;
-    anime.comment = newComment.trim();
+    const confirmed = confirm(
+        `Remove "${anime.title}" from your collection?`
+    );
 
-    if (!saveAnime()) {
-        anime.comment = oldComment;
+    if (!confirmed) return;
+
+    const oldCollection = animeCollection;
+
+    animeCollection = animeCollection.filter(
+        item => getAnimeId(item) !== String(id)
+    );
+
+    if (!saveCollection()) {
+        animeCollection = oldCollection;
         return;
     }
 
     renderCollection();
-    showMessage(`Comment saved for ${anime.title}!`);
+    updateStatistics();
+
+    showMessage(
+        `${anime.title} removed from your collection.`,
+        "success-message"
+    );
 }
 
 
-/* =========================================
-   6. COLLECTION CARD
-========================================= */
+// =========================================
+// COLLECTION FILTERING
+// =========================================
+
+statusFilters.addEventListener("click", event => {
+
+    const button = event.target.closest("[data-status]");
+
+    if (!button) return;
+
+    currentFilter = button.dataset.status;
+
+    document.querySelectorAll(".filter-btn").forEach(item => {
+        item.classList.toggle("active", item === button);
+    });
+
+    renderCollection();
+});
 
 
+function getFilteredCollection() {
 
-function createCollectionCard(anime) {
-    const card = document.createElement("article");
-    card.className = "anime-card";
+    let filtered = [...animeCollection];
 
-    const poster = createPoster(anime.image_url, anime.title);
-
-    const info = document.createElement("div");
-    info.className = "anime-info";
-
-    const title = document.createElement("h3");
-    title.textContent = anime.title;
-
-    const details = document.createElement("p");
-    details.textContent =
-        `⭐ ${anime.score ?? "Not rated"}` +
-        (anime.episodes ? ` • ${anime.episodes} episodes` : "");
-
-    // Comment section
-    const commentSection = document.createElement("div");
-    commentSection.className = "anime-comment";
-
-    const commentHeading = document.createElement("h4");
-    commentHeading.textContent = "My Comment";
-
-    // Display saved comment
-    const savedComment = document.createElement("p");
-    savedComment.className = "saved-comment";
-
-    const commentButton = document.createElement("button");
-
-    function showCommentEditor() {
-        commentSection.replaceChildren(commentHeading);
-
-        const commentInput = document.createElement("textarea");
-        commentInput.className = "comment-input";
-        commentInput.placeholder = "Write your thoughts...";
-        commentInput.maxLength = 1000;
-        commentInput.value = anime.comment || "";
-
-        const saveButton = document.createElement("button");
-        saveButton.className = "save-comment-btn";
-        saveButton.textContent = "Save Comment";
-
-        saveButton.addEventListener("click", () => {
-            if (!commentInput.value.trim()) {
-                showMessage("Please write a comment first.");
-                commentInput.focus();
-                return;
-            }
-
-            saveComment(anime.mal_id, commentInput.value);
-        });
-
-        const cancelButton = document.createElement("button");
-        cancelButton.className = "remove-btn";
-        cancelButton.textContent = "Cancel";
-
-        cancelButton.addEventListener("click", () => {
-            renderCollection();
-        });
-
-        commentSection.append(
-            commentInput,
-            saveButton,
-            cancelButton
+    if (currentFilter !== "all") {
+        filtered = filtered.filter(
+            anime => anime.status === currentFilter
         );
     }
 
-    function displaySavedComment() {
-        commentSection.replaceChildren(commentHeading);
+    const sortValue = sortSelect.value;
 
-        if (anime.comment && anime.comment.trim()) {
-            savedComment.textContent = anime.comment;
-            commentSection.appendChild(savedComment);
+    if (sortValue === "title") {
 
-            commentButton.textContent = "✎";
-            commentButton.title = "Edit comment";
-        } else {
-            savedComment.textContent = "No comment added yet.";
-            commentSection.appendChild(savedComment);
+        filtered.sort((a, b) =>
+            a.title.localeCompare(b.title)
+        );
 
-           commentButton.textContent = "＋";
-           commentButton.title = "Add comment";
-        }
+    } else if (sortValue === "rating") {
 
-        commentButton.className = "save-comment-btn";
+        filtered.sort((a, b) =>
+            (b.personalRating ?? -1) -
+            (a.personalRating ?? -1)
+        );
 
-        commentButton.onclick = showCommentEditor;
+    } else {
 
-        commentSection.appendChild(commentButton);
+        filtered.sort((a, b) =>
+            (b.addedAt || 0) - (a.addedAt || 0)
+        );
     }
 
-    displaySavedComment();
-
-    // Remove anime
-    const removeButton = document.createElement("button");
-    removeButton.className = "remove-btn";
-    removeButton.textContent = "Remove Anime";
-
-    removeButton.addEventListener("click", () => {
-        removeAnime(anime.mal_id);
-    });
-
-    info.append(title, details, commentSection, removeButton);
-    card.append(poster, info);
-
-    return card;
+    return filtered;
 }
 
-/* =========================================
-   7. RENDER COLLECTION
-========================================= */
+
+sortSelect.addEventListener("change", renderCollection);
+
+
+// =========================================
+// RENDER ANIME COLLECTION
+// =========================================
 
 function renderCollection() {
-    animeListElement.replaceChildren();
 
-    const count = myAnime.length;
+    const filtered = getFilteredCollection();
 
-    totalCount.textContent = count;
-    trackingCount.textContent = count;
+    collectionLabel.textContent =
+        currentFilter === "all"
+            ? "All Anime"
+            : STATUSES[currentFilter];
 
-    if (collectionLabel) {
-        collectionLabel.textContent = `${count} Anime`;
+    emptyState.style.display =
+        filtered.length === 0 ? "block" : "none";
+
+    animeList.innerHTML = filtered.map(anime => {
+
+        const id = escapeHTML(getAnimeId(anime));
+
+        const totalEpisodes = anime.episodes;
+        const progress = anime.progress || 0;
+
+        const progressPercent =
+            totalEpisodes && totalEpisodes > 0
+                ? Math.min(100, (progress / totalEpisodes) * 100)
+                : 0;
+
+        const ratingOptions = Array.from(
+            { length: 10 },
+            (_, index) => {
+                const rating = index + 1;
+
+                return `
+                    <option
+                        value="${rating}"
+                        ${anime.personalRating === rating ? "selected" : ""}
+                    >
+                        ${rating}/10
+                    </option>
+                `;
+            }
+        ).join("");
+
+        return `
+            <article class="anime-card" data-id="${id}">
+
+                <img
+                    class="anime-poster"
+                    src="${escapeHTML(getImage(anime.image_url))}"
+                    alt="${escapeHTML(anime.title)} poster"
+                    loading="lazy"
+                    onerror="this.onerror=null;this.src='https://placehold.co/300x400/171725/c4b5fd?text=Anime'"
+                >
+
+                <div class="anime-info">
+
+                    <h3>${escapeHTML(anime.title)}</h3>
+
+                    <p>
+                        ${escapeHTML(anime.format || "Anime")}
+                        ·
+                        ${totalEpisodes ?? "?"} episodes
+                    </p>
+
+                    <div class="anime-meta">
+                        <span>★ AniList: ${formatScore(anime.score)}</span>
+                    </div>
+
+
+                    <!-- WATCH STATUS -->
+
+                    <label class="control-label">
+                        WATCH STATUS
+                    </label>
+
+                    <select
+                        class="anime-status"
+                        data-action="status"
+                        data-id="${id}"
+                    >
+                        ${Object.entries(STATUSES).map(([key, label]) => `
+                            <option
+                                value="${key}"
+                                ${anime.status === key ? "selected" : ""}
+                            >
+                                ${label}
+                            </option>
+                        `).join("")}
+                    </select>
+
+
+                    <!-- EPISODE PROGRESS -->
+
+                    <div class="progress-section">
+
+                        <label class="control-label">
+                            EPISODE PROGRESS
+                        </label>
+
+                        <div class="progress-controls">
+
+                            <input
+                                type="number"
+                                min="0"
+                                ${totalEpisodes ? `max="${totalEpisodes}"` : ""}
+                                value="${progress}"
+                                data-action="progress"
+                                data-id="${id}"
+                                aria-label="Episodes watched"
+                            >
+
+                            <span class="progress-total">
+                                / ${totalEpisodes ?? "?"}
+                            </span>
+
+                        </div>
+
+                        ${totalEpisodes ? `
+                            <div class="progress-bar">
+                                <div
+                                    class="progress-fill"
+                                    style="width:${progressPercent}%"
+                                ></div>
+                            </div>
+                        ` : ""}
+
+                    </div>
+
+
+                    <!-- PERSONAL RATING -->
+
+                    <div class="personal-rating-section">
+
+                        <label class="control-label">
+                            YOUR PERSONAL RATING
+                        </label>
+
+                        <select
+                            class="personal-rating-select"
+                            data-action="rating"
+                            data-id="${id}"
+                        >
+                            <option value="">Not rated</option>
+                            ${ratingOptions}
+                        </select>
+
+                    </div>
+
+
+                    <!-- PERSONAL COMMENT -->
+
+                    <div class="anime-comment">
+
+                        ${anime.comment ? `
+                            <div class="saved-comment">
+                                ${escapeHTML(anime.comment)}
+                            </div>
+
+                            <div class="comment-actions">
+                                <button
+                                    type="button"
+                                    data-action="edit-comment"
+                                    data-id="${id}"
+                                    title="Edit comment"
+                                    aria-label="Edit comment"
+                                >
+                                    ✎
+                                </button>
+                            </div>
+
+                        ` : `
+                            <button
+                                type="button"
+                                class="save-comment-btn"
+                                data-action="add-comment"
+                                data-id="${id}"
+                            >
+                                + Add Comment
+                            </button>
+                        `}
+
+                    </div>
+
+
+                    <!-- REMOVE -->
+
+                    <div class="anime-actions">
+                        <button
+                            type="button"
+                            class="remove-btn"
+                            data-action="remove"
+                            data-id="${id}"
+                        >
+                            Remove Anime
+                        </button>
+                    </div>
+
+                </div>
+
+            </article>
+        `;
+
+    }).join("");
+}
+
+
+// =========================================
+// UPDATE WATCH STATUS
+// =========================================
+
+function updateStatus(id, status) {
+
+    const anime = findAnime(id);
+
+    if (!anime || !STATUSES[status]) return;
+
+    anime.status = status;
+
+    // When completed, fill progress only if episode count is known.
+    if (status === "completed" && anime.episodes !== null) {
+        anime.progress = anime.episodes;
     }
 
-    emptyState.hidden = count !== 0;
+    saveCollection();
 
-    const fragment = document.createDocumentFragment();
-
-    myAnime.forEach(anime => {
-        fragment.appendChild(createCollectionCard(anime));
-    });
-
-    animeListElement.appendChild(fragment);
+    renderCollection();
+    updateStatistics();
 }
 
-/* =========================================
-   8. UI HELPERS
-========================================= */
 
-function showMessage(text) {
-    message.textContent = text;
+// =========================================
+// UPDATE EPISODE PROGRESS
+// =========================================
+
+function updateProgress(id, value) {
+
+    const anime = findAnime(id);
+
+    if (!anime) return;
+
+    let progress = Number(value);
+
+    if (!Number.isFinite(progress) || progress < 0) {
+        progress = 0;
+    }
+
+    progress = Math.floor(progress);
+
+    if (anime.episodes !== null) {
+        progress = Math.min(progress, anime.episodes);
+    }
+
+    anime.progress = progress;
+
+    if (
+        anime.episodes !== null &&
+        progress >= anime.episodes &&
+        anime.episodes > 0
+    ) {
+        anime.status = "completed";
+
+    } else if (
+        progress > 0 &&
+        anime.status !== "onhold" &&
+        anime.status !== "dropped"
+    ) {
+        anime.status = "watching";
+    }
+
+    saveCollection();
+    updateStatistics();
+
+    // Update the card without rebuilding the input currently being edited.
+    const card = animeList.querySelector(
+        `[data-id="${CSS.escape(String(id))}"]`
+    );
+
+    if (card) {
+        const total = anime.episodes;
+
+        const progressTotal = card.querySelector(".progress-total");
+
+        if (progressTotal) {
+            progressTotal.textContent = `/ ${total ?? "?"}`;
+        }
+
+        const fill = card.querySelector(".progress-fill");
+
+        if (fill && total) {
+            fill.style.width =
+                `${Math.min(100, (progress / total) * 100)}%`;
+        }
+
+        const statusSelect = card.querySelector(
+            '[data-action="status"]'
+        );
+
+        if (statusSelect) {
+            statusSelect.value = anime.status;
+        }
+    }
 }
 
-function setSearchLoading(isLoading) {
-    searchButton.disabled = isLoading;
-    searchButton.textContent = isLoading
-        ? "Searching..."
-        : "Search Anime";
+
+// =========================================
+// UPDATE PERSONAL RATING
+// =========================================
+
+function updateRating(id, value) {
+
+    const anime = findAnime(id);
+
+    if (!anime) return;
+
+    anime.personalRating = value === ""
+        ? null
+        : normalizeRating(value);
+
+    saveCollection();
+
+    showMessage(
+        `Personal rating updated for ${anime.title}.`,
+        "success-message"
+    );
 }
 
-/* =========================================
-   9. EVENT LISTENERS
-========================================= */
 
-animeForm.addEventListener("submit", event => {
-    event.preventDefault();
-    searchAnime(animeInput.value);
+// =========================================
+// COMMENTS
+// =========================================
+
+function openCommentEditor(id, existingComment = "") {
+
+    const card = animeList.querySelector(
+        `[data-id="${CSS.escape(String(id))}"]`
+    );
+
+    if (!card) return;
+
+    const commentSection = card.querySelector(".anime-comment");
+
+    commentSection.innerHTML = `
+        <textarea
+            class="comment-input"
+            data-comment-input="${escapeHTML(id)}"
+            placeholder="Write your thoughts about this anime..."
+            maxlength="1000"
+        >${escapeHTML(existingComment)}</textarea>
+
+        <button
+            type="button"
+            class="save-comment-btn"
+            data-action="save-comment"
+            data-id="${escapeHTML(id)}"
+        >
+            Save Comment
+        </button>
+    `;
+}
+
+
+function saveComment(id) {
+
+    const anime = findAnime(id);
+
+    if (!anime) return;
+
+    const card = animeList.querySelector(
+        `[data-id="${CSS.escape(String(id))}"]`
+    );
+
+    if (!card) return;
+
+    const textarea = card.querySelector(".comment-input");
+
+    if (!textarea) return;
+
+    anime.comment = textarea.value.trim();
+
+    saveCollection();
+
+    renderCollection();
+
+    showMessage(
+        "Your comment has been saved.",
+        "success-message"
+    );
+}
+
+
+// =========================================
+// COLLECTION EVENT DELEGATION
+// =========================================
+
+animeList.addEventListener("change", event => {
+
+    const target = event.target;
+
+    const action = target.dataset.action;
+    const id = target.dataset.id;
+
+    if (!action || !id) return;
+
+    if (action === "status") {
+        updateStatus(id, target.value);
+    }
+
+    if (action === "progress") {
+        updateProgress(id, target.value);
+    }
+
+    if (action === "rating") {
+        updateRating(id, target.value);
+    }
 });
 
-// Start application
-renderCollection();
+
+animeList.addEventListener("click", event => {
+
+    const button = event.target.closest("[data-action]");
+
+    if (!button) return;
+
+    const action = button.dataset.action;
+    const id = button.dataset.id;
+
+    if (!id) return;
+
+    if (action === "remove") {
+        removeAnime(id);
+    }
+
+    if (action === "add-comment") {
+        openCommentEditor(id);
+    }
+
+    if (action === "edit-comment") {
+
+        const anime = findAnime(id);
+
+        if (anime) {
+            openCommentEditor(id, anime.comment);
+        }
+    }
+
+    if (action === "save-comment") {
+        saveComment(id);
+    }
+});
+
+
+// =========================================
+// DASHBOARD STATISTICS
+// =========================================
+
+function updateStatistics() {
+
+    const counts = {
+        all: animeCollection.length,
+        watching: 0,
+        completed: 0,
+        plan: 0,
+        onhold: 0,
+        dropped: 0
+    };
+
+    animeCollection.forEach(anime => {
+        if (counts[anime.status] !== undefined) {
+            counts[anime.status]++;
+        }
+    });
+
+    totalCount.textContent = counts.all;
+    trackingCount.textContent = counts.all;
+
+    completedCount.textContent = counts.completed;
+    watchingCount.textContent = counts.watching;
+    planCount.textContent = counts.plan;
+
+    allFilterCount.textContent = counts.all;
+    watchingFilterCount.textContent = counts.watching;
+    completedFilterCount.textContent = counts.completed;
+    planFilterCount.textContent = counts.plan;
+    onHoldFilterCount.textContent = counts.onhold;
+    droppedFilterCount.textContent = counts.dropped;
+}
+
+
+// =========================================
+// INITIALIZE APPLICATION
+// =========================================
+
+function initializeAnimeLog() {
+
+    // Save migrated data in the current format.
+    saveCollection();
+
+    renderCollection();
+
+    updateStatistics();
+
+    console.log("AnimeLog initialized successfully.");
+}
+
+initializeAnimeLog();
