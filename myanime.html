@@ -1,0 +1,231 @@
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+
+    <meta name="description"
+          content="Track your watched anime collection with posters and details.">
+
+    <title>AnimeLog | My Anime Tracker</title>
+
+    <!-- CSS -->
+    <link rel="stylesheet" href="style.css">
+
+    <!-- JavaScript -->
+    <script src="mascript.js" defer></script>
+
+</head>
+
+<body>
+
+    <main class="app">
+
+        <!-- ================= HEADER ================= -->
+
+        <header class="topbar">
+
+            <a class="brand" href="#">
+                ANIME<span>LOG</span>
+            </a>
+
+            <span class="tag">
+                MY PERSONAL WATCHLIST
+            </span>
+
+        </header>
+
+
+        <!-- ================= HERO SECTION ================= -->
+
+        <section class="hero">
+
+            <p class="eyebrow">
+                Only Few can understand the depth of love, same goes for anime too.
+            </p>
+            <h2>
+                Every story has unique art and direction.<br>
+                <span>Come to anime world.</span>
+            </h2>
+
+            <p class="intro">
+              This is my journey.
+            </p>
+
+        </section>
+
+
+        <!-- ================= STATISTICS ================= -->
+
+        <section class="stats">
+
+            <article class="stat-card total-card">
+
+                <span class="stat-label">
+                    TOTAL ANIME WATCHED
+                </span>
+
+                <strong id="totalCount">0</strong>
+
+                <span class="stat-foot">
+                    Titles in your collection
+                </span>
+
+            </article>
+
+
+            <article class="stat-card">
+
+                <span class="stat-label">
+                    CURRENTLY TRACKING
+                </span>
+
+                <strong id="trackingCount">0</strong>
+
+                <span class="stat-foot">
+                    Saved anime titles
+                </span>
+
+            </article>
+
+        </section>
+
+
+        <!-- ================= ANIME SEARCH ================= -->
+
+        <section class="manage">
+
+            <div class="section-heading">
+
+                <p class="eyebrow">
+                    ANIME DISCOVERY
+                </p>
+
+                <h2>
+                    Find your anime
+                </h2>
+
+                <p class="section-description">
+                    Search for an anime and automatically
+                    get its poster and details.
+                </p>
+
+            </div>
+
+
+            <form id="animeForm" class="add-form">
+
+                <label for="animeInput" class="sr-only">
+                    Search anime
+                </label>
+
+                <input
+                    type="text"
+                    id="animeInput"
+                    placeholder="Search anime... e.g. Naruto"
+                    autocomplete="off"
+                    required
+                >
+
+                <button type="submit" id="searchButton">
+                    Search Anime
+                </button>
+
+            </form>
+
+
+            <!-- Search Status -->
+
+            <p id="message"
+               class="message"
+               role="status"
+               aria-live="polite">
+            </p>
+
+
+            <!-- API Search Results -->
+
+            <div id="searchResults"
+                 class="search-results">
+
+            </div>
+
+        </section>
+
+
+        <!-- ================= MY COLLECTION ================= -->
+
+        <section class="collection">
+
+            <div class="collection-heading">
+
+                <div>
+
+                    <p class="eyebrow">
+                        YOUR LIBRARY
+                    </p>
+
+                    <h2>
+                        My Anime Collection
+                    </h2>
+
+                </div>
+
+
+                <span id="collectionLabel">
+                    0 titles
+                </span>
+
+            </div>
+
+
+            <!-- Saved Anime Cards -->
+
+            <div id="animeList"
+                 class="anime-list">
+
+            </div>
+
+
+            <!-- Empty Collection -->
+
+            <div id="emptyState"
+                 class="empty-state">
+
+                <span class="empty-icon">
+                    ✦
+                </span>
+
+                <h3>
+                    Your collection starts here
+                </h3>
+
+                <p>
+                    Search for your favourite anime
+                    and add it to your collection.
+                </p>
+
+            </div>
+
+        </section>
+
+
+        <!-- ================= FOOTER ================= -->
+
+        <footer>
+
+            <p>
+                Made by anime fans.
+            </p>
+
+        </footer>
+
+    </main>
+
+</body>
+
+</html>
