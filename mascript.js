@@ -6,6 +6,19 @@
    ========================================= */
 
 const API_URL = "https://graphql.anilist.co";
+// =========================================
+// DOM ELEMENT REFERENCES
+// =========================================
+
+const animeForm = document.getElementById("animeForm");
+const animeInput = document.getElementById("animeInput");
+const searchButton = document.getElementById("searchButton");
+const searchResults = document.getElementById("searchResults");
+const message = document.getElementById("message");
+
+if (!animeForm || !animeInput || !searchButton || !searchResults || !message) {
+    console.error("AnimeLog: Search elements are missing from index.html.");
+}
 
 const STORAGE_KEY = "anime-log-list";
 const CACHE_DURATION = 5 * 60 * 1000;
@@ -29,12 +42,6 @@ let searchRequestId = 0;
 // =========================================
 // DOM ELEMENTS
 // =========================================
-
-const animeForm = document.getElementById("animeForm");
-const animeInput = document.getElementById("animeInput");
-const searchButton = document.getElementById("searchButton");
-const searchResults = document.getElementById("searchResults");
-const message = document.getElementById("message");
 
 const animeList = document.getElementById("animeList");
 const emptyState = document.getElementById("emptyState");
